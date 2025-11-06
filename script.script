@@ -1,0 +1,100 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © mar18teh
+
+//@version=6
+indicator("RSI EMA Crossover + ATR Labels", overlay=true)
+
+// --- 1. User Inputs ---
+// RSI Settings
+rsiLen = input.int(14, title="RSI Length")
+rsiOversold = input.float(30, title="RSI Oversold Level")
+rsiOverbought = input.float(70, title="RSI Overbought Level")
+
+// EMA Settings
+fastEmaLen = input.int(9, title="Fast EMA Length")
+slowEmaLen = input.int(18, title="Slow EMA Length")
+
+// ATR Settings (Suggestion 4)
+atrLen = input.int(14, title="ATR Length")
+slMultiplier = input.float(1.5, title="Stop Loss ATR Multiplier")
+tpMultiplier = input.float(3.0, title="Take Profit ATR Multiplier")
+
+// --- 2. Calculate Indicators ---
+rsi = ta.rsi(close, rsiLen)
+fastEMA = ta.ema(close, fastEmaLen)
+slowEMA = ta.ema(close, slowEmaLen)
+atrVal = ta.atr(atrLen)
+
+// --- 3. Core Strategy Logic ("Arm-Wait-Fire") ---
+
+// 'var' creates a variable that holds its value between bars
+var bool armedBullish = false
+var bool armedBearish = false
+
+// Step 1: Arm the signals
+if ta.crossunder(rsi, rsiOversold)
+    armedBullish := true
+    armedBearish := false // Cancel opposite signal
+
+if ta.crossover(rsi, rsiOverbought)
+    armedBearish := true
+    armedBullish := false // Cancel opposite signal
+
+// Step 2: Check for crossover events
+bool bullishCrossover = ta.crossover(fastEMA, slowEMA)
+bool bearishCrossover = ta.crossunder(fastEMA, slowEMA)
+
+// Step 3: Fire the signals
+bool buySignal = armedBullish and bullishCrossover
+bool sellSignal = armedBearish and bearishCrossover
+
+// Step 4: Reset the "armed" state after a signal fires
+if buySignal
+    armedBullish := false
+if sellSignal
+    armedBearish := false
+
+// --- 4. Calculate and Show Labels on Signals ---
+
+if buySignal
+    // Calculate new levels for a long trade
+    float sl_price = close - (atrVal * slMultiplier)
+    float tp_price = close + (atrVal * tpMultiplier)
+    
+    // Create text for the label
+    string labelText = "TP: " + str.tostring(tp_price, format.mintick) + 
+                       "\nSL: " + str.tostring(sl_price, format.mintick)
+                       
+    // Create the label
+    label.new(bar_index, low, text=labelText, 
+      color=color.new(color.green, 75), textcolor=color.rgb(255, 255, 255), 
+      style=label.style_label_up, yloc=yloc.belowbar)
+
+if sellSignal
+    // Calculate new levels for a short trade
+    float sl_price = close + (atrVal * slMultiplier)
+    float tp_price = close - (atrVal * tpMultiplier)
+
+    // Create text for the label
+    string labelText = "TP: " + str.tostring(tp_price, format.mintick) + 
+                       "\nSL: " + str.tostring(sl_price, format.mintick)
+
+    // Create the label
+    label.new(bar_index, high, text=labelText, 
+      color=color.new(color.red, 75), textcolor=color.white, 
+      style=label.style_label_down, yloc=yloc.abovebar)
+
+// --- 5. Plotting ---
+
+// Plot EMAs
+plot(fastEMA, color=color.blue, title="Fast EMA")
+plot(slowEMA, color=color.orange, title="Slow EMA")
+
+// Plot entry signals on the chart
+plotshape(buySignal, title="Buy Signal", style=shape.triangleup, 
+     location=location.belowbar, color=color.green, size=size.small)
+
+plotshape(sellSignal, title="Sell Signal", style=shape.triangledown, 
+     location=location.abovebar, color=color.red, size=size.small)
+
+// We removed the plot() functions for SL and TP
