@@ -1,8 +1,5 @@
-// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
-// © mar18teh
-
 //@version=6
-indicator("RSI EMA Crossover + HTF Filter", overlay=true)
+indicator("RSI EMA Crossover + Multi-Filter", overlay=true)
 
 // --- 1. User Inputs ---
 // RSI Settings
@@ -17,14 +14,22 @@ slowEmaLen = input.int(18, title="Slow EMA Length")
 // ATR Settings
 atrLen = input.int(14, title="ATR Length")
 slMultiplier = input.float(1.5, title="Stop Loss ATR Multiplier")
-tpMultiplier = input.float(3.0, title="Take Profit ATR Multiplier")
+rrRatio = input.float(3.0, title="Risk/Reward Ratio (TP)")
 
-// --- NEW --- Higher Timeframe Filter Inputs ---
-useHtfFilter = input.bool(true, title="Enable HTF Trend Filter")
+// --- Higher Timeframe Filter Inputs ---
 htf = input.timeframe("4H", title="Higher Timeframe")
+showHtfBg = input.bool(true, title="Show HTF Background Color")
+
+// EMA Filter
+useHtfEmaFilter = input.bool(true, title="Enable HTF EMA Filter")
 htfFastEmaLen = input.int(21, title="HTF Fast EMA Length")
 htfSlowEmaLen = input.int(50, title="HTF Slow EMA Length")
-showHtfBg = input.bool(true, title="Show HTF Background Color")
+
+// RSI Filter
+useHtfRsiFilter = input.bool(true, title="Enable HTF RSI Filter")
+htfRsiLen = input.int(14, title="HTF RSI Length")
+htfRsiMidline = input.float(50, title="HTF RSI Midline (Momentum)")
+
 
 // --- 2. Calculate Indicators ---
 // LTF Indicators
@@ -33,25 +38,24 @@ fastEMA = ta.ema(close, fastEmaLen)
 slowEMA = ta.ema(close, slowEmaLen)
 atrVal = ta.atr(atrLen)
 
-// --- NEW --- Get HTF Indicator Data ---
-// request.security() fetches data from the higher timeframe.
+// HTF Indicator Data
 htfFastEMA = request.security(syminfo.tickerid, htf, ta.ema(close, htfFastEmaLen))
 htfSlowEMA = request.security(syminfo.tickerid, htf, ta.ema(close, htfSlowEmaLen))
+htfRSI = request.security(syminfo.tickerid, htf, ta.rsi(close, htfRsiLen))
 
 // --- 3. Core Strategy Logic ("Arm-Wait-Fire") ---
 
-// 'var' creates a variable that holds its value between bars
 var bool armedBullish = false
 var bool armedBearish = false
 
 // Step 1: Arm the signals
 if ta.crossunder(rsi, rsiOversold)
     armedBullish := true
-    armedBearish := false // Cancel opposite signal
+    armedBearish := false 
 
 if ta.crossover(rsi, rsiOverbought)
     armedBearish := true
-    armedBullish := false // Cancel opposite signal
+    armedBullish := false 
 
 // Step 2: Check for crossover events
 bool bullishCrossover = ta.crossover(fastEMA, slowEMA)
@@ -67,36 +71,44 @@ if ltfBuySignal
 if ltfSellSignal
     armedBearish := false
 
-// --- NEW --- 4. Apply HTF Filter ---
+// --- 4. Apply HTF Filters ---
 
-// Determine HTF trend direction
-bool htfBullish = htfFastEMA > htfSlowEMA
-bool htfBearish = htfFastEMA < htfSlowEMA
+// Check EMA Filter
+bool htfEmaBullish = htfFastEMA > htfSlowEMA
+bool htfEmaBearish = htfFastEMA < htfSlowEMA
+bool emaFilterPassedBullish = not useHtfEmaFilter or htfEmaBullish
+bool emaFilterPassedBearish = not useHtfEmaFilter or htfEmaBearish
+
+// Check RSI Filter
+bool htfRsiBullish = htfRSI > htfRsiMidline
+bool htfRsiBearish = htfRSI < htfRsiMidline
+bool rsiFilterPassedBullish = not useHtfRsiFilter or htfRsiBullish
+bool rsiFilterPassedBearish = not useHtfRsiFilter or htfRsiBearish
 
 // Create the final, filtered signals
-// If useHtfFilter is true, we need both ltfSignal AND htf agreement.
-// If useHtfFilter is false, we just use the original ltfSignal.
-bool finalBuySignal = useHtfFilter ? (ltfBuySignal and htfBullish) : ltfBuySignal
-bool finalSellSignal = useHtfFilter ? (ltfSellSignal and htfBearish) : ltfSellSignal
+bool finalBuySignal = ltfBuySignal and emaFilterPassedBullish and rsiFilterPassedBullish
+bool finalSellSignal = ltfSellSignal and emaFilterPassedBearish and rsiFilterPassedBearish
 
 // --- 5. Calculate and Show Labels on Signals ---
 
 if finalBuySignal
-    // Calculate new levels for a long trade
-    float sl_price = close - (atrVal * slMultiplier)
-    float tp_price = close + (atrVal * tpMultiplier)
+    float riskAmount = atrVal * slMultiplier
+    float rewardAmount = riskAmount * rrRatio
+    float sl_price = close - riskAmount
+    float tp_price = close + rewardAmount
     
     string labelText = "TP: " + str.tostring(tp_price, format.mintick) + 
                        "\nSL: " + str.tostring(sl_price, format.mintick)
                        
     label.new(bar_index, low, text=labelText, 
-      color=color.new(color.green, 75), textcolor=color.rgb(255, 255, 255), 
+      color=color.new(color.green, 75), textcolor=color.white, 
       style=label.style_label_up, yloc=yloc.belowbar)
 
 if finalSellSignal
-    // Calculate new levels for a short trade
-    float sl_price = close + (atrVal * slMultiplier)
-    float tp_price = close - (atrVal * slMultiplier)
+    float riskAmount = atrVal * slMultiplier
+    float rewardAmount = riskAmount * rrRatio
+    float sl_price = close + riskAmount
+    float tp_price = close - rewardAmount
 
     string labelText = "TP: " + str.tostring(tp_price, format.mintick) + 
                        "\nSL: " + str.tostring(sl_price, format.mintick)
@@ -118,11 +130,38 @@ plotshape(finalBuySignal, title="Buy Signal", style=shape.triangleup,
 plotshape(finalSellSignal, title="Sell Signal", style=shape.triangledown, 
      location=location.abovebar, color=color.red, size=size.small)
 
-// --- NEW --- Plot Background Color ---
-// Determine the color based on HTF trend and the toggle
-color bgColor = if showHtfBg and useHtfFilter
-    htfBullish ? color.new(color.green, 90) : (htfBearish ? color.new(color.red, 90) : na)
-else
-    na
+// --- MODIFIED --- Plot Background Color ---
+// This section is updated to reflect the combined bias of all active HTF filters
 
-bgcolor(bgColor, title="HTF Background")
+// Determine the final HTF bias for the background
+bool htfBgBullish = false
+bool htfBgBearish = false
+
+if showHtfBg
+    // Check bias based on which filters are active
+    bool emaActive = useHtfEmaFilter
+    bool rsiActive = useHtfRsiFilter
+
+    if emaActive and rsiActive
+        // Both filters are on. Require agreement for a colored background.
+        htfBgBullish := htfEmaBullish and htfRsiBullish
+        htfBgBearish := htfEmaBearish and htfRsiBearish
+    else if emaActive
+        // Only EMA filter is on
+        htfBgBullish := htfEmaBullish
+        htfBgBearish := htfEmaBearish
+    else if rsiActive
+        // Only RSI filter is on
+        htfBgBullish := htfRsiBullish
+        htfBgBearish := htfRsiBearish
+    // If neither is active, both bools remain false (na color)
+    
+// Determine the color based on the final bias
+color bgColor = if htfBgBullish
+    color.new(color.green, 90)
+else if htfBgBearish
+    color.new(color.red, 90)
+else
+    na // Neutral (no color) if filters disagree or are off
+
+bgcolor(bgColor, title="HTF Bias Background")
