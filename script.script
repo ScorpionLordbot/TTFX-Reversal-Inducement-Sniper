@@ -1,23 +1,29 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © mar18teh
+
 //@version=6
-indicator("RSI EMA Crossover + Multi-Filter", overlay=true)
+indicator("RSI EMA Crossover + Multi-Timeframe_v1.3", overlay=true)
 
 // --- 1. User Inputs ---
-// RSI Settings
+
+// LTF (Signal) Inputs
+rsiTf = input.timeframe("4H", title="RSI Timeframe")
 rsiLen = input.int(14, title="RSI Length")
 rsiOversold = input.float(30, title="RSI Oversold Level")
 rsiOverbought = input.float(70, title="RSI Overbought Level")
 
-// LTF EMA Settings (Current Timeframe)
+emaTf = input.timeframe("15", title="EMA (Signal) Timeframe")
 fastEmaLen = input.int(9, title="Fast EMA Length")
 slowEmaLen = input.int(18, title="Slow EMA Length")
 
-// ATR Settings
+// ATR & Risk Management Inputs (Calculated on Chart Timeframe)
 atrLen = input.int(14, title="ATR Length")
 slMultiplier = input.float(1.5, title="Stop Loss ATR Multiplier")
-rrRatio = input.float(3.0, title="Risk/Reward Ratio (TP)")
+rrRatio1 = input.float(2.0, title="TP1 Risk/Reward Ratio")
+rrRatio2 = input.float(4.0, title="TP2 Risk/Reward Ratio")
 
-// --- Higher Timeframe Filter Inputs ---
-htf = input.timeframe("4H", title="Higher Timeframe")
+// HTF (Filter) Inputs
+filterTf = input.timeframe("4H", title="Filter Timeframe")
 showHtfBg = input.bool(true, title="Show HTF Background Color")
 
 // EMA Filter
@@ -32,40 +38,73 @@ htfRsiMidline = input.float(50, title="HTF RSI Midline (Momentum)")
 
 
 // --- 2. Calculate Indicators ---
-// LTF Indicators
-rsi = ta.rsi(close, rsiLen)
-fastEMA = ta.ema(close, fastEmaLen)
-slowEMA = ta.ema(close, slowEmaLen)
-atrVal = ta.atr(atrLen)
 
-// HTF Indicator Data
-htfFastEMA = request.security(syminfo.tickerid, htf, ta.ema(close, htfFastEmaLen))
-htfSlowEMA = request.security(syminfo.tickerid, htf, ta.ema(close, htfSlowEmaLen))
-htfRSI = request.security(syminfo.tickerid, htf, ta.rsi(close, htfRsiLen))
+// Get data series for the current chart (for plotting)
+fastEMA_plot = ta.ema(close, fastEmaLen)
+slowEMA_plot = ta.ema(close, slowEmaLen)
+atrVal_current = ta.atr(atrLen) // ATR for SL/TP is from the current chart
+
+// --- Get Data From Specific Timeframes (Prevents Repainting) ---
+// Note: We use [1] to access the *closed* bar's data.
+
+// RSI (Arming) Data
+rsi_series = ta.rsi(close, rsiLen)
+rsi_val = request.security(syminfo.tickerid, rsiTf, rsi_series)[1]
+
+// EMA (Signal) Data
+fastEMA_series = ta.ema(close, fastEmaLen)
+slowEMA_series = ta.ema(close, slowEmaLen)
+fastEMA_val = request.security(syminfo.tickerid, emaTf, fastEMA_series)[1]
+slowEMA_val = request.security(syminfo.tickerid, emaTf, slowEMA_series)[1]
+
+// HTF (Filter) Data
+htfFastEMA_series = ta.ema(close, htfFastEmaLen)
+htfSlowEMA_series = ta.ema(close, htfSlowEmaLen)
+htfRSI_series = ta.rsi(close, htfRsiLen)
+
+htfFastEMA_val = request.security(syminfo.tickerid, filterTf, htfFastEMA_series)[1]
+htfSlowEMA_val = request.security(syminfo.tickerid, filterTf, htfSlowEMA_series)[1]
+htfRSI_val = request.security(syminfo.tickerid, filterTf, htfRSI_series)[1]
+
 
 // --- 3. Core Strategy Logic ("Arm-Wait-Fire") ---
 
 var bool armedBullish = false
 var bool armedBearish = false
+// New state variables to enforce "one signal per dip/peak"
+var bool canArmBullish = true
+var bool canArmBearish = true
 
-// Step 1: Arm the signals
-if ta.crossunder(rsi, rsiOversold)
+// Step 1: Logic to *reset* the arming state.
+// We can only look for a new buy setup *after* the RSI has recovered from oversold.
+if rsi_val > rsiOversold
+    canArmBullish := true
+// We can only look for a new sell setup *after* the RSI has recovered from overbought.
+if rsi_val < rsiOverbought
+    canArmBearish := true
+
+// Step 2: Logic to *arm* the signal.
+// This will only happen ONCE per dip/peak thanks to the `canArm` variables.
+if rsi_val <= rsiOversold and canArmBullish
     armedBullish := true
+    canArmBullish := false // Disables re-arming until RSI resets
     armedBearish := false 
-
-if ta.crossover(rsi, rsiOverbought)
+if rsi_val >= rsiOverbought and canArmBearish
     armedBearish := true
+    canArmBearish := false // Disables re-arming until RSI resets
     armedBullish := false 
 
-// Step 2: Check for crossover events
-bool bullishCrossover = ta.crossover(fastEMA, slowEMA)
-bool bearishCrossover = ta.crossunder(fastEMA, slowEMA)
+// Step 3: Check for crossover events on the signal timeframe
+bool bullishCrossover = ta.crossover(fastEMA_val, slowEMA_val)
+bool bearishCrossover = ta.crossunder(fastEMA_val, slowEMA_val)
 
-// Step 3: Fire the signals (LTF logic)
-bool ltfBuySignal = armedBullish and bullishCrossover
-bool ltfSellSignal = armedBearish and bearishCrossover
+// Step 4: Fire the signals (LTF logic)
+// We check `armedBullish[1]` (the state from the *previous* bar) to ensure
+// we fire on the bar the crossover actually happens.
+bool ltfBuySignal = armedBullish[1] and bullishCrossover
+bool ltfSellSignal = armedBearish[1] and bearishCrossover
 
-// Step 4: Reset the "armed" state after a signal fires
+// Step 5: Reset the "armed" state *after* a signal fires
 if ltfBuySignal
     armedBullish := false
 if ltfSellSignal
@@ -74,14 +113,14 @@ if ltfSellSignal
 // --- 4. Apply HTF Filters ---
 
 // Check EMA Filter
-bool htfEmaBullish = htfFastEMA > htfSlowEMA
-bool htfEmaBearish = htfFastEMA < htfSlowEMA
+bool htfEmaBullish = htfFastEMA_val > htfSlowEMA_val
+bool htfEmaBearish = htfFastEMA_val < htfSlowEMA_val
 bool emaFilterPassedBullish = not useHtfEmaFilter or htfEmaBullish
 bool emaFilterPassedBearish = not useHtfEmaFilter or htfEmaBearish
 
 // Check RSI Filter
-bool htfRsiBullish = htfRSI > htfRsiMidline
-bool htfRsiBearish = htfRSI < htfRsiMidline
+bool htfRsiBullish = htfRSI_val > htfRsiMidline
+bool htfRsiBearish = htfRSI_val < htfRsiMidline
 bool rsiFilterPassedBullish = not useHtfRsiFilter or htfRsiBullish
 bool rsiFilterPassedBearish = not useHtfRsiFilter or htfRsiBearish
 
@@ -92,12 +131,18 @@ bool finalSellSignal = ltfSellSignal and emaFilterPassedBearish and rsiFilterPas
 // --- 5. Calculate and Show Labels on Signals ---
 
 if finalBuySignal
-    float riskAmount = atrVal * slMultiplier
-    float rewardAmount = riskAmount * rrRatio
-    float sl_price = close - riskAmount
-    float tp_price = close + rewardAmount
+    float riskAmount = atrVal_current * slMultiplier
+    // Calculate 2 TPs
+    float rewardAmount1 = riskAmount * rrRatio1
+    float rewardAmount2 = riskAmount * rrRatio2
     
-    string labelText = "TP: " + str.tostring(tp_price, format.mintick) + 
+    float sl_price = close - riskAmount
+    float tp1_price = close + rewardAmount1
+    float tp2_price = close + rewardAmount2
+    
+    // Build the label text
+    string labelText = "TP1: " + str.tostring(tp1_price, format.mintick) + 
+                       "\nTP2: " + str.tostring(tp2_price, format.mintick) +
                        "\nSL: " + str.tostring(sl_price, format.mintick)
                        
     label.new(bar_index, low, text=labelText, 
@@ -105,12 +150,18 @@ if finalBuySignal
       style=label.style_label_up, yloc=yloc.belowbar)
 
 if finalSellSignal
-    float riskAmount = atrVal * slMultiplier
-    float rewardAmount = riskAmount * rrRatio
+    float riskAmount = atrVal_current * slMultiplier
+    // Calculate 2 TPs
+    float rewardAmount1 = riskAmount * rrRatio1
+    float rewardAmount2 = riskAmount * rrRatio2
+    
     float sl_price = close + riskAmount
-    float tp_price = close - rewardAmount
+    float tp1_price = close - rewardAmount1
+    float tp2_price = close - rewardAmount2
 
-    string labelText = "TP: " + str.tostring(tp_price, format.mintick) + 
+    // Build the label text
+    string labelText = "TP1: " + str.tostring(tp1_price, format.mintick) + 
+                       "\nTP2: " + str.tostring(tp2_price, format.mintick) +
                        "\nSL: " + str.tostring(sl_price, format.mintick)
 
     label.new(bar_index, high, text=labelText, 
@@ -119,9 +170,9 @@ if finalSellSignal
 
 // --- 6. Plotting ---
 
-// Plot LTF EMAs
-plot(fastEMA, color=color.blue, title="Fast EMA")
-plot(slowEMA, color=color.orange, title="Slow EMA")
+// Plot EMAs for the *current chart timeframe* as a visual guide
+plot(fastEMA_plot, color=color.blue, title="Fast EMA (Chart TF)")
+plot(slowEMA_plot, color=color.orange, title="Slow EMA (Chart TF)")
 
 // Plot entry signals on the chart
 plotshape(finalBuySignal, title="Buy Signal", style=shape.triangleup, 
@@ -130,38 +181,30 @@ plotshape(finalBuySignal, title="Buy Signal", style=shape.triangleup,
 plotshape(finalSellSignal, title="Sell Signal", style=shape.triangledown, 
      location=location.abovebar, color=color.red, size=size.small)
 
-// --- MODIFIED --- Plot Background Color ---
-// This section is updated to reflect the combined bias of all active HTF filters
+// --- Plot Background Color (Combined HTF Bias) ---
 
-// Determine the final HTF bias for the background
 bool htfBgBullish = false
 bool htfBgBearish = false
 
 if showHtfBg
-    // Check bias based on which filters are active
     bool emaActive = useHtfEmaFilter
     bool rsiActive = useHtfRsiFilter
 
     if emaActive and rsiActive
-        // Both filters are on. Require agreement for a colored background.
         htfBgBullish := htfEmaBullish and htfRsiBullish
         htfBgBearish := htfEmaBearish and htfRsiBearish
     else if emaActive
-        // Only EMA filter is on
         htfBgBullish := htfEmaBullish
         htfBgBearish := htfEmaBearish
     else if rsiActive
-        // Only RSI filter is on
         htfBgBullish := htfRsiBullish
         htfBgBearish := htfRsiBearish
-    // If neither is active, both bools remain false (na color)
     
-// Determine the color based on the final bias
 color bgColor = if htfBgBullish
     color.new(color.green, 90)
 else if htfBgBearish
     color.new(color.red, 90)
 else
-    na // Neutral (no color) if filters disagree or are off
+    na 
 
 bgcolor(bgColor, title="HTF Bias Background")
